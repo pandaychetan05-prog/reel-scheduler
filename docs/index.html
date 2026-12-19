@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reel Scheduler</title>
+<style>
+  :root {
+    --bg:#f6f7f9; --card:#ffffff; --text:#16181d; --muted:#667085; --line:#e4e7ec;
+    --accent:#6c4cf1; --accent-text:#ffffff; --ok:#13795b; --warn:#b54708; --bad:#b42318;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg:#0f1115; --card:#171a21; --text:#eceef3; --muted:#98a2b3; --line:#2a2f3a;
+      --accent:#8b74ff; --accent-text:#0f1115; --ok:#4ade80; --warn:#fbbf24; --bad:#f87171;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  main { max-width:760px; margin:0 auto; padding:20px 16px 60px; }
+  h1 { font-size:22px; margin:8px 0 2px; }
+  h2 { font-size:16px; margin:0 0 12px; }
+  .sub { color:var(--muted); margin:0 0 18px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  label { display:block; font-weight:600; margin:12px 0 4px; }
+  label:first-of-type { margin-top:0; }
+  input, textarea { width:100%; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); font:inherit; }
+  textarea { min-height:90px; resize:vertical; }
+  .hint { color:var(--muted); font-size:13px; margin-top:4px; }
+  button { font:inherit; font-weight:600; padding:10px 16px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--text); cursor:pointer; }
+  button.primary { background:var(--accent); color:var(--accent-text); border-color:var(--accent); width:100%; margin-top:16px; }
+  button.small { padding:5px 10px; font-size:13px; }
+  button:disabled { opacity:.55; cursor:not-allowed; }
+  summary { cursor:pointer; font-weight:600; }
+  .row { display:flex; gap:10px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
+  .msg { margin-top:12px; padding:10px 12px; border-radius:8px; font-size:14px; display:none; }
+  .msg.show { display:block; }
+  .msg.ok { background:color-mix(in srgb,var(--ok) 14%,transparent); color:var(--ok); }
+  .msg.err { background:color-mix(in srgb,var(--bad) 14%,transparent); color:var(--bad); }
+  .item { border-top:1px solid var(--line); padding:12px 0; }
+  .item:first-child { border-top:0; padding-top:0; }
+  .item .when { font-weight:600; }
+  .item .cap { color:var(--muted); margin:2px 0 6px; white-space:pre-wrap; word-break:break-word; }
+  .item .err { color:var(--bad); font-size:13px; margin-bottom:6px; word-break:break-word; }
+  .badge { display:inline-block; font-size:12px; font-weight:700; padding:2px 8px; border-radius:99px; margin-left:8px; border:1px solid currentColor; }
+  .s-scheduled { color:var(--accent); } .s-posting { color:var(--warn); } .s-posted { color:var(--ok); }
+  .s-failed { color:var(--bad); } .s-cancelled { color:var(--muted); }
+  .empty { color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Reel Scheduler</h1>
+  <p class="sub">Upload a video, pick a time, and it posts to Instagram with your laptop off.</p>
+
+  <details class="card" id="settings">
+    <summary>Settings</summary>
+    <label for="repo">GitHub repo (owner/name)</label>
+    <input id="repo" placeholder="yourname/reel-scheduler" autocomplete="off">
+    <label for="token">GitHub access token</label>
+    <input id="token" type="password" placeholder="github_pat_..." autocomplete="off">
+    <div class="hint">Fine-grained token, this repo only, with Contents: Read and write. It is kept in this browser only and never committed.</div>
+    <button class="primary" id="saveSettings" type="button">Save settings</button>
+  </details>
+
+  <form class="card" id="uploadForm">
+    <h2>Schedule a Reel</h2>
+    <label for="video">Video (.mp4 or .mov, up to 50 MB)</label>
+    <input id="video" type="file" accept="video/mp4,video/quicktime,.mp4,.mov">
+    <label for="caption">Caption</label>
+    <textarea id="caption" maxlength="2200" placeholder="Caption and hashtags"></textarea>
+    <label for="when">Post time (your local time)</label>
+    <input id="when" type="datetime-local">
+    <div class="hint">Posts go out within about 5 to 15 minutes of this time. GitHub's free scheduler is not to the second.</div>
+    <button class="primary" id="submitBtn" type="submit">Add to queue</button>
+    <div class="msg" id="formMsg"></div>
+  </form>
+
+  <section class="card">
+    <div class="row"><h2>Queue</h2><button class="small" id="refreshBtn" type="button">Refresh</button></div>
+    <div id="queueMsg" class="msg"></div>
+    <div id="queue"><div class="empty">Add your settings above to load the queue.</div></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const KEYS = { token: "reel_sched_token", repo: "reel_sched_repo" };
+const $ = (sel) => document.querySelector(sel);
+
+function store(key, value) { try { if (value === undefined) return localStorage.getItem(key) || ""; localStorage.setItem(key, value); } catch (e) { return ""; } }
+function guessRepo() {
+  const m = location.hostname.match(/^(.+)\.github\.io$/);
+  const seg = location.pathname.split("/").filter(Boolean)[0];
+  return m && seg ? `${m[1]}/${seg}` : "";
+}
+const state = { token: store(KEYS.token), repo: store(KEYS.repo) || guessRepo() };
+
+function show(el, text, kind) { el.textContent = text; el.className = "msg show " + kind; }
+function hide(el) { el.className = "msg"; el.textContent = ""; }
+
+function b64FromText(text) {
+  const bytes = new TextEncoder().encode(text);
+  let bin = ""; bytes.forEach((b) => (bin += String.fromCharCode(b)));
+  return btoa(bin);
+}
+function textFromB64(b64) {
+  const bin = atob(b64.replace(/\n/g, ""));
+  return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+}
+function b64FromFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1]);
+    reader.onerror = () => reject(new Error("Could not read the video file."));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function gh(path, options = {}) {
+  const res = await fetch(`https://api.github.com/repos/${state.repo}/${path}`, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${state.token}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      ...(options.headers || {}),
+    },
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try { detail = (await res.json()).message || detail; } catch (e) {}
+    const err = new Error(`GitHub said ${res.status}: ${detail}`);
+    err.status = res.status;
+    throw err;
+  }
+  return res.status === 204 ? null : res.json();
+}
+
+function ready() { return Boolean(state.token && /^[^/\s]+\/[^/\s]+$/.test(state.repo)); }
+
+function newId() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  const stamp = `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}`;
+  return `${stamp}-${Math.random().toString(16).slice(2, 6)}`;
+}
+
+function defaultWhen() {
+  const d = new Date(Date.now() + 60 * 60 * 1000);
+  d.setMinutes(0, 0, 0);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:00`;
+}
+
+/* ---------- queue ---------- */
+
+async function loadQueue() {
+  const box = $("#queue");
+  if (!ready()) { box.innerHTML = '<div class="empty">Add your settings above to load the queue.</div>'; return; }
+  hide($("#queueMsg"));
+  let files;
+  try {
+    files = await gh("contents/data/posts");
+  } catch (e) {
+    if (e.status === 404) files = [];
+    else { show($("#queueMsg"), e.message, "err"); return; }
+  }
+  files = files.filter((f) => f.name.endsWith(".json")).sort((a, b) => b.name.localeCompare(a.name)).slice(0, 60);
+  let posts;
+  try {
+    posts = await Promise.all(files.map(async (f) => {
+      const r = await gh("contents/" + f.path);
+      const post = JSON.parse(textFromB64(r.content));
+      post._sha = r.sha; post._path = f.path;
+      return post;
+    }));
+  } catch (e) { show($("#queueMsg"), e.message, "err"); return; }
+
+  const active = posts.filter((p) => p.status === "scheduled" || p.status === "posting")
+    .sort((a, b) => new Date(a.scheduled_at) - new Date(b.scheduled_at));
+  const history = posts.filter((p) => !active.includes(p))
+    .sort((a, b) => new Date(b.scheduled_at) - new Date(a.scheduled_at));
+  renderQueue([...active, ...history]);
+}
+
+function renderQueue(posts) {
+  const box = $("#queue");
+  box.textContent = "";
+  if (!posts.length) { box.innerHTML = '<div class="empty">Nothing queued yet.</div>'; return; }
+  for (const post of posts) {
+    const item = document.createElement("div");
+    item.className = "item";
+
+    const top = document.createElement("div");
+    const when = document.createElement("span");
+    when.className = "when";
+    when.textContent = new Date(post.scheduled_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+    const badge = document.createElement("span");
+    badge.className = `badge s-${post.status}`;
+    badge.textContent = post.status;
+    top.append(when, badge);
+    item.append(top);
+
+    const cap = document.createElement("div");
+    cap.className = "cap";
+    cap.textContent = (post.caption || "(no caption)").slice(0, 160);
+    item.append(cap);
+
+    if (post.error && post.status !== "posted") {
+      const err = document.createElement("div");
+      err.className = "err";
+      err.textContent = post.error;
+      item.append(err);
+    }
+
+    const actions = document.createElement("div");
+    if (post.status === "scheduled") actions.append(actionButton("Cancel", () => changeStatus(post, "cancelled")));
+    if (post.status === "failed" || post.status === "cancelled") actions.append(actionButton("Reschedule now", () => changeStatus(post, "scheduled", true)));
+    if (actions.children.length) item.append(actions);
+    box.append(item);
+  }
+}
+
+function actionButton(label, handler) {
+  const btn = document.createElement("button");
+  btn.type = "button"; btn.className = "small"; btn.textContent = label;
+  btn.addEventListener("click", async () => { btn.disabled = true; try { await handler(); } finally { btn.disabled = false; } });
+  return btn;
+}
+
+async function changeStatus(post, status, resetTime) {
+  const clean = { ...post };
+  delete clean._sha; delete clean._path;
+  clean.status = status;
+  if (status === "scheduled") { clean.attempts = 0; delete clean.error; delete clean.container_id; }
+  if (resetTime) clean.scheduled_at = new Date().toISOString();
+  try {
+    await gh("contents/" + post._path, {
+      method: "PUT",
+      body: JSON.stringify({ message: `${status}: ${post.id}`, content: b64FromText(JSON.stringify(clean, null, 2) + "\n"), sha: post._sha }),
+    });
+    await loadQueue();
+  } catch (e) {
+    show($("#queueMsg"), e.status === 409 || e.status === 422 ? "The queue changed while you clicked. Refresh and try again." : e.message, "err");
+  }
+}
+
+/* ---------- upload ---------- */
+
+$("#uploadForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const msg = $("#formMsg");
+  hide(msg);
+  if (!ready()) { show(msg, "Open Settings and add your repo and token first.", "err"); $("#settings").open = true; return; }
+
+  const file = $("#video").files[0];
+  const caption = $("#caption").value.trim();
+  const whenValue = $("#when").value;
+  if (!file) return show(msg, "Choose a video first.", "err");
+  const ext = (file.name.match(/\.(mp4|mov)$/i) || [])[0];
+  if (!ext) return show(msg, "Instagram Reels need an .mp4 or .mov file.", "err");
+  if (file.size > 50 * 1024 * 1024) return show(msg, "That file is over 50 MB. Compress it a little first.", "err");
+  if (!whenValue) return show(msg, "Pick a post time.", "err");
+  const when = new Date(whenValue);
+  if (when.getTime() < Date.now() && !confirm("That time is in the past, so it will post within about 10 minutes. Continue?")) return;
+
+  const btn = $("#submitBtn");
+  btn.disabled = true;
+  try {
+    const id = newId();
+    const videoPath = `videos/${id}${ext.toLowerCase()}`;
+    btn.textContent = "Uploading video...";
+    await gh(`contents/docs/${videoPath}`, {
+      method: "PUT",
+      body: JSON.stringify({ message: `Add video ${id}`, content: await b64FromFile(file) }),
+    });
+    btn.textContent = "Saving to queue...";
+    const post = { id, video_path: videoPath, caption, scheduled_at: when.toISOString(), status: "scheduled", attempts: 0 };
+    await gh(`contents/data/posts/${id}.json`, {
+      method: "PUT",
+      body: JSON.stringify({ message: `Queue ${id}`, content: b64FromText(JSON.stringify(post, null, 2) + "\n") }),
+    });
+    show(msg, "Queued. The video goes live on the site in a minute or two, well before your post time.", "ok");
+    $("#uploadForm").reset();
+    $("#when").value = defaultWhen();
+    await loadQueue();
+  } catch (e) {
+    show(msg, e.message, "err");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Add to queue";
+  }
+});
+
+/* ---------- settings + startup ---------- */
+
+$("#saveSettings").addEventListener("click", () => {
+  state.repo = $("#repo").value.trim();
+  const token = $("#token").value.trim();
+  if (token) state.token = token;
+  store(KEYS.repo, state.repo);
+  store(KEYS.token, state.token);
+  $("#token").value = "";
+  $("#settings").open = !ready();
+  loadQueue();
+});
+$("#refreshBtn").addEventListener("click", loadQueue);
+
+$("#repo").value = state.repo;
+$("#when").value = defaultWhen();
+$("#settings").open = !ready();
+if (state.token) $("#token").placeholder = "Saved in this browser (paste a new one to replace)";
+loadQueue();
+setInterval(() => { if (!document.hidden && ready()) loadQueue(); }, 60000);
+</script>
+</body>
+</html>
