@@ -3,7 +3,7 @@
   "video_path": "videos/20261219200816-b74f.mp4",
   "caption": "",
   "scheduled_at": "2026-12-19T20:20:00.000Z",
-  "status": "scheduled",
-  "attempts": 2,
-  "error": "create container: Error validating access token: Session has expired on Saturday, 19-Dec-26 13:00:00 PST. The current time is Saturday, 19-Dec-26 17:23:17 PST."
+  "status": "failed",
+  "attempts": 3,
+  "error": "create container: Error validating access token: Session has expired on Saturday, 19-Dec-26 13:00:00 PST. The current time is Saturday, 19-Dec-26 22:40:57 PST."
 }
